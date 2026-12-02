@@ -55,18 +55,54 @@ if (width === 0 || height === 0) {
   fail("entry.png has a zero dimension");
 }
 
+// A whole PNG ends with an IEND chunk: 4-byte length (0), the ASCII
+// type "IEND", and its CRC. Check the tail so a truncated file fails.
+const IEND_TAIL = Buffer.from([
+  0x00, 0x00, 0x00, 0x00, 0x49, 0x45, 0x4e, 0x44, 0xae, 0x42, 0x60, 0x82,
+]);
+if (
+  sourceBytes.length < 12 ||
+  !sourceBytes.subarray(sourceBytes.length - 12).equals(IEND_TAIL)
+) {
+  fail("entry.png is truncated (no IEND chunk at the end)");
+}
+
 const outputDir = process.env.MAKEFUN_OUTPUT_DIR ?? "/output";
 const outputPath = join(outputDir, "entry.png");
 
 mkdirSync(outputDir, { recursive: true });
 copyFileSync(sourcePath, outputPath);
 
-// Validate the copy after writing.
+// Validate the copy after writing. Re-read the copied file's own
+// header (signature, IHDR dimensions) and size and fail if any of
+// them differ from the source's, instead of only comparing bytes.
 const copiedBytes = readFileSync(outputPath);
+if (!copiedBytes.subarray(0, 8).equals(PNG_SIGNATURE)) {
+  fail("output entry.png is not a PNG file (bad signature)");
+}
+const copiedIhdrLength = copiedBytes.readUInt32BE(8);
+const copiedIhdrType = copiedBytes.toString("ascii", 12, 16);
+if (copiedIhdrType !== "IHDR" || copiedIhdrLength !== 13) {
+  fail("output entry.png has no valid IHDR chunk");
+}
+const copiedWidth = copiedBytes.readUInt32BE(16);
+const copiedHeight = copiedBytes.readUInt32BE(20);
+if (copiedWidth !== width || copiedHeight !== height) {
+  fail(
+    `output entry.png is ${copiedWidth}x${copiedHeight}, ` +
+      `expected ${width}x${height}`,
+  );
+}
+const outputSize = statSync(outputPath).size;
+if (outputSize !== sourceBytes.length) {
+  fail(
+    `output entry.png is ${outputSize} bytes, ` +
+      `expected ${sourceBytes.length}`,
+  );
+}
 if (!copiedBytes.equals(sourceBytes)) {
   fail("output entry.png differs from the shipped entry.png");
 }
-const outputSize = statSync(outputPath).size;
 
 console.log(
   `wrote ${outputPath} (${outputSize} bytes, ${width}x${height} PNG)`,
